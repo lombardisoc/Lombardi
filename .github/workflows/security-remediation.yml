@@ -1,0 +1,644 @@
+name: Security remediation POC
+
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+
+concurrency:
+  group: security-remediation-develop
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  SECURITY_POC_DIR: .security-poc
+
+jobs:
+  trigger-policy:
+    name: Validate trigger policy
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      source_ref: ${{ steps.policy.outputs.source_ref }}
+    steps:
+      - name: Permit automatic develop or manual main
+        id: policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/develop" ]]; then
+            echo "source_ref=develop" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            echo "source_ref=develop" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Manual execution is allowed only from main; automatic execution is allowed only on develop." >&2
+          exit 1
+
+  prepare:
+    name: Detect and initial build
+    needs: trigger-policy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      language: ${{ steps.detect.outputs.language }}
+      framework: ${{ steps.detect.outputs.framework }}
+      package_manager: ${{ steps.detect.outputs.package_manager }}
+      sdk_version: ${{ steps.detect.outputs.sdk_version }}
+      source_ref: ${{ needs.trigger-policy.outputs.source_ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.trigger-policy.outputs.source_ref }}
+
+      - name: Detect framework
+        id: detect
+        run: .github/scripts/detect-framework.sh .
+
+      - name: Load local skills
+        shell: bash
+        run: |
+          set -euo pipefail
+          find .github/skills -type f -name SKILL.md -print0 \
+            | sort -z \
+            | xargs -0 sha256sum > "$SECURITY_POC_DIR/skills-manifest.txt"
+          cat "$SECURITY_POC_DIR/skills-manifest.txt"
+
+      - name: Set up Node.js
+        if: steps.detect.outputs.language == 'TypeScript' || steps.detect.outputs.language == 'JavaScript'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: ${{ steps.detect.outputs.sdk_version }}
+
+      - name: Set up Python
+        if: steps.detect.outputs.language == 'Python'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ steps.detect.outputs.sdk_version }}
+
+      - name: Set up Java
+        if: steps.detect.outputs.language == 'Java'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ steps.detect.outputs.sdk_version }}
+
+      - name: Set up .NET
+        if: steps.detect.outputs.language == 'C#'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: ${{ steps.detect.outputs.sdk_version }}
+
+      - name: Set up Go
+        if: steps.detect.outputs.language == 'Go'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ steps.detect.outputs.sdk_version }}
+
+      - name: Install dependencies
+        run: .github/scripts/run-project-command.sh install
+
+      - name: Initial build
+        run: .github/scripts/run-project-command.sh build
+
+      - name: Upload detected context
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-context
+          path: |
+            .security-poc/framework.json
+            .security-poc/skills-manifest.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  trivy-dependencies:
+    name: Trivy dependency scan
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.prepare.outputs.source_ref }}
+
+      - name: Prepare dependency scan output directory
+        shell: bash
+        run: mkdir -p reports/trivy
+
+      - name: Scan dependency vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_INCLUDE_DEV_DEPS: "true"
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          format: json
+          output: reports/trivy/dependencies.json
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: 0
+          skip-dirs: node_modules,.git,.security-poc,.next,dist
+
+      - name: Upload dependency findings
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-dependencies
+          path: reports/trivy/dependencies.json
+          if-no-files-found: error
+          retention-days: 14
+
+  trivy-code:
+    name: Trivy code and configuration scan
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.prepare.outputs.source_ref }}
+
+      - name: Prepare code scan output directory
+        shell: bash
+        run: mkdir -p reports/trivy
+
+      - name: Scan code, configuration, and exposed secrets
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: misconfig,secret
+          format: json
+          output: reports/trivy/code-config.json
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          exit-code: 0
+          skip-dirs: node_modules,.git,.security-poc,.next,dist
+
+      - name: Redact secret matches from report
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq 'walk(if type == "object" then del(.Match) else . end)' \
+            reports/trivy/code-config.json \
+            > reports/trivy/code-config.sanitized.json
+          mv reports/trivy/code-config.sanitized.json reports/trivy/code-config.json
+
+      - name: Upload code and configuration findings
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-code-config
+          path: reports/trivy/code-config.json
+          if-no-files-found: error
+          retention-days: 14
+
+  remediate:
+    name: Claude remediation and validation
+    needs:
+      - prepare
+      - trivy-dependencies
+      - trivy-code
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+    steps:
+      - name: Checkout source branch
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ needs.prepare.outputs.source_ref }}
+
+      - name: Download framework context
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: security-context
+          path: .security-poc/context
+
+      - name: Download Trivy reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: trivy-*
+          path: .security-poc/scans
+          merge-multiple: true
+
+      - name: Set up Node.js runtime
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: ${{ (needs.prepare.outputs.language == 'TypeScript' || needs.prepare.outputs.language == 'JavaScript') && needs.prepare.outputs.sdk_version || '22' }}
+
+      - name: Set up Python project SDK
+        if: needs.prepare.outputs.language == 'Python'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ needs.prepare.outputs.sdk_version }}
+
+      - name: Set up Java project SDK
+        if: needs.prepare.outputs.language == 'Java'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ needs.prepare.outputs.sdk_version }}
+
+      - name: Set up .NET project SDK
+        if: needs.prepare.outputs.language == 'C#'
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: ${{ needs.prepare.outputs.sdk_version }}
+
+      - name: Set up Go project SDK
+        if: needs.prepare.outputs.language == 'Go'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ needs.prepare.outputs.sdk_version }}
+
+      - name: Run remediation agent
+        id: agent
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-sonnet-5' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          SKILLS_REGISTRY_URL: ${{ vars.SKILLS_REGISTRY_URL }}
+          SKILLS_REGISTRY_TOKEN: ${{ secrets.SKILLS_REGISTRY_TOKEN }}
+        run: |
+          python3 .github/agent/agent.py \
+            --repository . \
+            --framework-report .security-poc/context/framework.json \
+            --scan-dir .security-poc/scans \
+            --report-output .security-poc/agent-report.json
+
+      - name: Upload agent report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: remediation-agent-report
+          path: .security-poc/agent-report.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Detect proposed changes
+        id: agent_changes
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff HEAD --quiet && [[ -z "$(git ls-files --others --exclude-standard)" ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Claude produced no repository changes."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git status --short
+          fi
+
+      - name: Install remediated dependencies
+        id: install
+        if: always()
+        run: .github/scripts/run-project-command.sh install
+
+      - name: Build remediated project
+        id: build
+        if: always()
+        run: .github/scripts/run-project-command.sh build
+
+      - name: Test remediated project
+        id: test
+        if: always()
+        run: .github/scripts/run-project-command.sh test
+
+      - name: Prepare Trivy rescan output directory
+        if: always()
+        shell: bash
+        run: mkdir -p reports/security-remediation
+
+      - name: Rescan remediated dependencies
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_INCLUDE_DEV_DEPS: "true"
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          format: json
+          output: reports/security-remediation/trivy-dependencies-rescan.json
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: 0
+          skip-dirs: node_modules,.git,.security-poc,.next,dist
+
+      - name: Rescan remediated code and configuration
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: misconfig,secret
+          format: json
+          output: reports/security-remediation/trivy-code-rescan.json
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          exit-code: 0
+          skip-dirs: node_modules,.git,.security-poc,.next,dist
+
+      - name: Redact secret matches from rescan report
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq 'walk(if type == "object" then del(.Match) else . end)' \
+            reports/security-remediation/trivy-code-rescan.json \
+            > reports/security-remediation/trivy-code-rescan.sanitized.json
+          mv reports/security-remediation/trivy-code-rescan.sanitized.json \
+            reports/security-remediation/trivy-code-rescan.json
+
+      - name: Upload Trivy rescan results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-rescan
+          path: reports/security-remediation/trivy-*-rescan.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Evaluate remediation security posture
+        if: always()
+        id: security_posture
+        shell: bash
+        run: |
+          set -euo pipefail
+          remaining="$(
+            jq -s '
+              [
+                .[] | .Results[]? |
+                ((.Vulnerabilities // []) + (.Misconfigurations // []) + (.Secrets // []))[]? |
+                select(.Severity == "HIGH" or .Severity == "CRITICAL")
+              ] | length
+            ' reports/security-remediation/trivy-*-rescan.json
+          )"
+          remaining_secrets="$(
+            jq -s '[.[] | .Results[]? | (.Secrets // [])[]?] | length' \
+              reports/security-remediation/trivy-*-rescan.json
+          )"
+          echo "Remaining HIGH/CRITICAL findings: $remaining"
+          echo "Remaining possible secrets: $remaining_secrets"
+          echo "high_critical=$remaining" >> "$GITHUB_OUTPUT"
+          echo "secrets=$remaining_secrets" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Trivy remediation posture"
+            echo
+            echo "- Remaining HIGH/CRITICAL findings: $remaining"
+            echo "- Remaining possible secrets: $remaining_secrets"
+            echo
+            echo "Remaining vulnerabilities are retained in the rescan artifact for human review."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Possible credentials are never eligible for automatic remediation or PR publication.
+          [[ "$remaining_secrets" -eq 0 ]]
+
+      - name: Run SonarQube Cloud analysis
+        if: always() && env.SONAR_TOKEN != '' && env.SONAR_PROJECT_KEY != '' && env.SONAR_ORGANIZATION != ''
+        uses: SonarSource/sonarqube-scan-action@7006c4492b2e0ee0f816d36501671557c97f5995 # v8.1.0
+        env:
+          SONAR_TOKEN: ${{ env.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.projectKey=${{ env.SONAR_PROJECT_KEY }}
+            -Dsonar.organization=${{ env.SONAR_ORGANIZATION }}
+            -Dsonar.sources=.
+            -Dsonar.exclusions=node_modules/**,.next/**,dist/**,.security-poc/**
+
+      - name: Run SonarQube Server analysis
+        if: always() && env.SONAR_TOKEN != '' && env.SONAR_PROJECT_KEY != '' && env.SONAR_ORGANIZATION == '' && env.SONAR_HOST_URL != ''
+        uses: SonarSource/sonarqube-scan-action@7006c4492b2e0ee0f816d36501671557c97f5995 # v8.1.0
+        env:
+          SONAR_TOKEN: ${{ env.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ env.SONAR_HOST_URL }}
+        with:
+          args: >
+            -Dsonar.projectKey=${{ env.SONAR_PROJECT_KEY }}
+            -Dsonar.sources=.
+            -Dsonar.exclusions=node_modules/**,.next/**,dist/**,.security-poc/**
+
+      - name: Record skipped Sonar analysis
+        if: always() && (env.SONAR_TOKEN == '' || env.SONAR_PROJECT_KEY == '' || (env.SONAR_ORGANIZATION == '' && env.SONAR_HOST_URL == ''))
+        shell: bash
+        run: |
+          mkdir -p reports/security-remediation/sonar
+          printf '%s\n' '{"status":"skipped","reason":"Configure SONAR_TOKEN and SONAR_PROJECT_KEY plus SONAR_ORGANIZATION for Cloud or SONAR_HOST_URL for Server"}' \
+            > reports/security-remediation/sonar/status.json
+
+      - name: Collect Sonar metadata
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p reports/security-remediation/sonar
+          if [[ -f .scannerwork/report-task.txt ]]; then
+            cp .scannerwork/report-task.txt reports/security-remediation/sonar/report-task.txt
+          fi
+
+      - name: Upload Sonar metadata
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sonar-analysis
+          path: reports/security-remediation/sonar
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Cleanup and review diff
+        if: always()
+        id: cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+          protected="$(
+            git status --porcelain \
+              | cut -c4- \
+              | grep -E '^\.github/(workflows|agent|scripts|skills)/' || true
+          )"
+          if [[ -n "$protected" ]]; then
+            echo "The agent attempted to modify protected control files:" >&2
+            echo "$protected" >&2
+            exit 1
+          fi
+
+          rm -rf .security-poc reports/security-remediation reports/trivy .scannerwork
+          git diff --check
+          git diff --cached --check
+          git diff HEAD --stat
+          git diff HEAD --name-status
+
+          if git diff HEAD --quiet && [[ -z "$(git ls-files --others --exclude-standard)" ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create successful remediation pull request
+        id: successful_pr
+        continue-on-error: true
+        if: >-
+          always() &&
+          steps.agent.outcome == 'success' &&
+          steps.install.outcome == 'success' &&
+          steps.build.outcome == 'success' &&
+          steps.test.outcome == 'success' &&
+          steps.security_posture.outcome == 'success' &&
+          steps.cleanup.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
+        with:
+          token: ${{ github.token }}
+          base: develop
+          branch: agent/security-remediation-${{ github.run_id }}
+          delete-branch: true
+          commit-message: "fix(security): automated vulnerability remediation"
+          title: "fix(security): automated vulnerability remediation"
+          body: |
+            ## Automated security remediation
+
+            Claude applied minimal changes based on the Trivy dependency and
+            code/configuration reports generated by workflow run ${{ github.run_id }}.
+
+            Validation completed before this PR was created:
+
+            - dependency installation
+            - project build
+            - project tests
+            - Trivy dependency rescan
+            - Trivy code/configuration rescan
+            - Sonar analysis when repository credentials were configured
+
+            Post-remediation Trivy posture:
+
+            - Remaining HIGH/CRITICAL findings: ${{ steps.security_posture.outputs.high_critical }}
+            - Remaining possible secrets: ${{ steps.security_posture.outputs.secrets }}
+
+            Review the attached workflow artifacts and the complete diff before merging.
+            This pull request is never merged automatically.
+          draft: true
+
+      - name: Write failed-validation recommendations
+        if: >-
+          always() &&
+          steps.agent.outcome == 'success' &&
+          steps.agent_changes.outputs.changed == 'true' &&
+          steps.cleanup.outcome == 'success' &&
+          (steps.install.outcome != 'success' ||
+           steps.build.outcome != 'success' ||
+           steps.test.outcome != 'success' ||
+           steps.security_posture.outcome != 'success')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > SECURITY_REMEDIATION_RECOMMENDATIONS.md <<'EOF'
+          # Security remediation recommendations
+
+          This branch contains an automated security-remediation proposal that did not pass all mandatory validation stages. It is provided for human review only and must not be merged until the failures below are resolved.
+
+          ## Validation outcome
+
+          | Stage | Outcome |
+          |---|---|
+          | Claude remediation | ${{ steps.agent.outcome }} |
+          | Dependency installation | ${{ steps.install.outcome }} |
+          | Build | ${{ steps.build.outcome }} |
+          | Tests | ${{ steps.test.outcome }} |
+          | Trivy rescan posture | ${{ steps.security_posture.outcome }} |
+
+          ## Required human action
+
+          1. Review the remediation diff and the GitHub Actions artifacts for this run.
+          2. Resolve every failed validation before merging any remediation.
+          3. Re-run the security-remediation workflow after applying the corrections.
+
+          Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EOF
+
+      - name: Create failed-validation recommendations pull request
+        id: recommendations_pr
+        continue-on-error: true
+        if: >-
+          always() &&
+          steps.agent.outcome == 'success' &&
+          steps.agent_changes.outputs.changed == 'true' &&
+          steps.cleanup.outcome == 'success' &&
+          (steps.install.outcome != 'success' ||
+           steps.build.outcome != 'success' ||
+           steps.test.outcome != 'success' ||
+           steps.security_posture.outcome != 'success')
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
+        with:
+          token: ${{ github.token }}
+          base: develop
+          branch: feature/${{ github.sha }}
+          delete-branch: true
+          commit-message: "docs(security): remediation validation recommendations"
+          title: "[DO NOT MERGE] security remediation recommendations"
+          body: |
+            ## Automated remediation requires attention
+
+            Claude proposed remediation changes, but one or more mandatory
+            validation stages failed. This is a **draft, do-not-merge** PR for
+            reviewing the proposed diff and the generated recommendations only.
+
+            Failed stages:
+
+            - Claude remediation: ${{ steps.agent.outcome }}
+            - dependency installation: ${{ steps.install.outcome }}
+            - build: ${{ steps.build.outcome }}
+            - tests: ${{ steps.test.outcome }}
+            - Trivy rescan posture: ${{ steps.security_posture.outcome }}
+
+            The complete evidence is available in workflow run ${{ github.run_id }}
+            artifacts. Resolve the failures and re-run the workflow before any merge.
+          draft: true
+
+      - name: Record pull request publication status
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Pull request publication"
+            echo
+            echo "- Successful-remediation PR attempt: ${{ steps.successful_pr.outcome }}"
+            echo "- Failed-validation recommendations PR attempt: ${{ steps.recommendations_pr.outcome }}"
+            echo
+            echo "PR publication is non-blocking. Review the failed step log and repository Actions permissions if an attempt did not succeed."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Enforce complete workflow outcome
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          failures=()
+          [[ "${{ steps.agent.outcome }}" == "success" ]] || failures+=("Claude remediation")
+          [[ "${{ steps.install.outcome }}" == "success" ]] || failures+=("dependency installation")
+          [[ "${{ steps.build.outcome }}" == "success" ]] || failures+=("build")
+          [[ "${{ steps.test.outcome }}" == "success" ]] || failures+=("tests")
+          [[ "${{ steps.security_posture.outcome }}" == "success" ]] || failures+=("Trivy rescan posture")
+
+          if (( ${#failures[@]} > 0 )); then
+            printf 'Mandatory stages failed: %s\\n' "${failures[*]}" >&2
+            exit 1
+          fi
+
+          echo "All mandatory remediation stages completed successfully."

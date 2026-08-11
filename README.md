@@ -80,3 +80,45 @@ npm run lint
 npm test
 curl http://127.0.0.1:4040/health
 ```
+
+## GitHub Actions security remediation POC
+
+The workflow at `.github/workflows/security-remediation.yml` runs automatically for
+pushes to `develop`. It may also be started with `workflow_dispatch`, but that manual
+execution is accepted only when the selected workflow ref is `main`. In both cases the
+remediation checkout is based on `develop`, preventing unrelated `main` differences from
+leaking into a pull request whose target is `develop`.
+
+The pipeline performs an initial build, runs dependency and code/configuration Trivy scans
+in parallel, invokes OpenAI Responses API through the Python remediation agent with constrained
+repository tools, validates the result, rescans it, runs Sonar when configured, and opens a
+draft pull request targeting `develop`. It never merges the pull request.
+
+Repository configuration:
+
+- Enable **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**.
+- Configure OpenAI Workload Identity Federation and add `OPENAI_WIF_AUDIENCE`,
+  `OPENAI_IDENTITY_PROVIDER_ID`, and `OPENAI_SERVICE_ACCOUNT_ID` as repository variables.
+  This uses a short-lived GitHub OIDC credential instead of a stored OpenAI key. For a temporary
+  first run only, `OPENAI_API_KEY` may be stored as an Actions secret and removed after WIF works.
+- For SonarQube Cloud, add the `SONAR_TOKEN` secret and the
+  `SONAR_PROJECT_KEY` and `SONAR_ORGANIZATION` repository variables.
+- For SonarQube Server, also set the `SONAR_HOST_URL` repository variable.
+
+The optional external Skills Registry is disabled by default. To enable the prepared POC
+contract, configure `SKILLS_REGISTRY_URL` with an HTTPS endpoint and, when required,
+`SKILLS_REGISTRY_TOKEN`. The endpoint must return:
+
+```json
+{
+  "skills": [
+    {
+      "name": "dependency-policy",
+      "content": "Markdown remediation instructions"
+    }
+  ]
+}
+```
+
+Trivy JSON, the agent report, rescans, and Sonar task metadata are retained as workflow
+artifacts for 14 days. Generated reports and temporary agent context are excluded from Git.

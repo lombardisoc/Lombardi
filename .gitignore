@@ -13,6 +13,10 @@
 # testing
 /coverage
 
+# Python bytecode
+__pycache__/
+*.py[cod]
+
 # next.js
 /.next/
 /.vinext/
@@ -39,4 +43,7 @@ yarn-error.log*
 /outputs/
 /work/
 /.gravity/
+/.security-poc/
+/reports/security-remediation/
+/reports/trivy/
 *.tsbuildinfo
