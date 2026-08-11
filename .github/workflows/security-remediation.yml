@@ -131,8 +131,14 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.source_ref }}
 
+      - name: Prepare dependency scan output directory
+        shell: bash
+        run: mkdir -p reports/trivy
+
       - name: Scan dependency vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_INCLUDE_DEV_DEPS: "true"
         with:
           scan-type: fs
           scan-ref: .
@@ -163,6 +169,10 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.prepare.outputs.source_ref }}
+
+      - name: Prepare code scan output directory
+        shell: bash
+        run: mkdir -p reports/trivy
 
       - name: Scan code, configuration, and exposed secrets
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -308,9 +318,16 @@ jobs:
         if: steps.agent_changes.outputs.changed == 'true'
         run: .github/scripts/run-project-command.sh test
 
+      - name: Prepare Trivy rescan output directory
+        if: steps.agent_changes.outputs.changed == 'true'
+        shell: bash
+        run: mkdir -p reports/security-remediation
+
       - name: Rescan remediated dependencies
         if: steps.agent_changes.outputs.changed == 'true'
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_INCLUDE_DEV_DEPS: "true"
         with:
           scan-type: fs
           scan-ref: .

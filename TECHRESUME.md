@@ -302,6 +302,7 @@ If the PR causes other `pull_request` workflows to appear in an approval-require
 
 | Severity | Finding | Resolution |
 |---|---|---|
+| High | The first live GitHub run reached both Trivy jobs, but each action failed because its job-local `reports/trivy` directory did not exist | Added explicit output-directory preparation inside both isolated scan jobs and before remediation rescans; enabled development-dependency scanning for dependency coverage |
 | High | Copilot previously could receive the same `GITHUB_TOKEN` used for write operations | Removed the fallback. `COPILOT_TOKEN` is now mandatory, checkout credentials are not persisted, and the Copilot subprocess gets a minimal environment |
 | High | Trivy secret reports could persist the exact detected secret in artifacts or expose its source file to Copilot | Added deterministic `jq` redaction of every `Match` field, excluded all secret findings/source paths from Copilot remediation, and made any remaining secret block the run/PR; these findings require manual revocation/rotation |
 | Medium | Copilot had an unnecessary `shell(git:*)` permission | Removed all Git shell permission; Git/gh operations remain explicitly denied as defense in depth |
@@ -340,7 +341,9 @@ The following checks passed on 2026-08-11:
 | Shell syntax for both scripts | Passed (`bash -n`) |
 | Python compilation for all agent modules | Passed (`python3 -m py_compile`) |
 | Workflow YAML parsing | Passed (Ruby/Psych parser) |
+| GitHub Actions semantic lint | Passed (`actionlint` 1.7.12 official release, checksum verified) |
 | Action supply-chain pin check | Passed, 29 of 29 `uses:` references use full SHAs |
+| Trivy output-path ownership audit | Passed: every Trivy `output:` parent is created inside its writer job |
 | Framework detection on Lombardi | Passed: TypeScript / React / Vite (vinext), npm, Node 22 |
 | Agent no-findings path | Passed: deterministic `no_findings` report and exit 0 |
 | Agent secret-isolation path | Passed: no Copilot call, no secret/path context, `manual_secret_attention` report, and blocking exit |
@@ -348,6 +351,8 @@ The following checks passed on 2026-08-11:
 | Project build through the generic runner | Passed |
 | Project tests through the generic runner | Passed: 6 tests, 0 failures |
 | Git whitespace/error check | Passed (`git diff --check`) |
+
+The first live GitHub Actions execution additionally proved that trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches were working. Both scans then exposed the same missing job-local output-directory defect. The workflow now creates every Trivy output parent in the job that writes it; a new GitHub run is required to prove the corrected path and all downstream stages.
 
 The successful tests cover polling deduplication, queued SHA supersession, graph refresh scheduling, polyglot Front Door dependency detection, repository language/framework detection, and server rendering.
 
