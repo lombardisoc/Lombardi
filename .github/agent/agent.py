@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trivy-to-OpenAI remediation agent for the GitHub Actions POC."""
+"""Trivy-to-Claude remediation agent for the GitHub Actions POC."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from openai_provider import OpenAIProviderError, OpenAIRemediationClient
+from anthropic_provider import AnthropicProviderError, AnthropicRemediationClient
 from prompts import build_prompt
 
 MAX_FINDINGS = 200
@@ -220,7 +220,7 @@ def main() -> int:
         )
         print(
             "Trivy found possible secrets. Their values and source files are intentionally "
-            "excluded from the OpenAI request; revoke/rotate and remediate them manually."
+            "excluded from the Claude request; revoke/rotate and remediate them manually."
         )
         return 2
 
@@ -232,12 +232,12 @@ def main() -> int:
         relevant_code_context(repository, remediable_findings),
     )
     try:
-        openai_result = OpenAIRemediationClient(repository).run(prompt)
-    except OpenAIProviderError as error:
+        anthropic_result = AnthropicRemediationClient(repository).run(prompt)
+    except AnthropicProviderError as error:
         write_report(
             report_output,
             {
-                "status": "openai_error",
+                "status": "anthropic_error",
                 "finding_count": len(findings),
                 "remediable_finding_count": len(remediable_findings),
                 "manual_secret_count": len(secret_findings),
@@ -245,7 +245,7 @@ def main() -> int:
                 "error": str(error),
             },
         )
-        print(f"OpenAI remediation failed: {error}", file=sys.stderr)
+        print(f"Claude remediation failed: {error}", file=sys.stderr)
         return 3
     changes = changed_files(repository)
     protected_changes = [
@@ -264,7 +264,7 @@ def main() -> int:
             },
         )
         raise RuntimeError(
-            "OpenAI modified protected CI control files: " + ", ".join(protected_changes)
+            "Claude modified protected CI control files: " + ", ".join(protected_changes)
         )
 
     write_report(
@@ -275,15 +275,15 @@ def main() -> int:
             "remediable_finding_count": len(remediable_findings),
             "manual_secret_count": len(secret_findings),
             "changed_files": changes,
-            "provider": "openai",
-            "auth_mode": openai_result.auth_mode,
-            "model": openai_result.model,
-            "response_id": openai_result.response_id,
-            "tool_call_count": openai_result.tool_call_count,
-            "openai_summary": openai_result.summary[-4_000:],
+            "provider": "anthropic",
+            "model": anthropic_result.model,
+            "response_id": anthropic_result.response_id,
+            "tool_call_count": anthropic_result.tool_call_count,
+            "usage": anthropic_result.usage,
+            "anthropic_summary": anthropic_result.summary[-4_000:],
         },
     )
-    print(openai_result.summary)
+    print(anthropic_result.summary)
     return 0
 
 

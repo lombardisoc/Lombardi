@@ -1,19 +1,20 @@
-"""Restricted OpenAI Responses API adapter for security remediation."""
+"""Restricted Anthropic Messages API adapter for security remediation."""
 
 from __future__ import annotations
 
 import json
 import os
 import subprocess
-import urllib.parse
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from openai import APIError, OpenAI
 
-
+ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+ANTHROPIC_API_VERSION = "2023-06-01"
+DEFAULT_MODEL = "claude-sonnet-4-20250514"
 MAX_TOOL_TURNS = 12
 MAX_TOOL_CALLS = 40
 MAX_FILE_BYTES = 1_000_000
@@ -31,47 +32,17 @@ PROTECTED_PREFIXES = (
 SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 
 
-class OpenAIProviderError(RuntimeError):
-    """Raised when OpenAI authentication or the remediation run fails."""
+class AnthropicProviderError(RuntimeError):
+    """Raised when Anthropic authentication or the remediation run fails."""
 
 
 @dataclass(frozen=True)
-class OpenAIResult:
+class AnthropicResult:
     summary: str
     response_id: str
     model: str
-    auth_mode: str
     tool_call_count: int
-
-
-def _github_actions_oidc_token_provider(audience: str) -> dict[str, Any]:
-    request_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
-    request_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
-    if not request_url or not request_token:
-        raise OpenAIProviderError(
-            "OpenAI WIF requires GitHub Actions id-token: write and the GitHub OIDC "
-            "request environment. Run this provider inside GitHub Actions."
-        )
-
-    def get_token() -> str:
-        parsed_url = urllib.parse.urlparse(request_url)
-        query = dict(urllib.parse.parse_qsl(parsed_url.query, keep_blank_values=True))
-        query["audience"] = audience
-        token_url = urllib.parse.urlunparse(
-            parsed_url._replace(query=urllib.parse.urlencode(query))
-        )
-        request = urllib.request.Request(
-            token_url,
-            headers={"Authorization": f"bearer {request_token}"},
-        )
-        with urllib.request.urlopen(request, timeout=15) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        token = payload.get("value")
-        if not isinstance(token, str) or not token:
-            raise OpenAIProviderError("GitHub OIDC token response did not include a value.")
-        return token
-
-    return {"token_type": "jwt", "get_token": get_token}
+    usage: dict[str, int]
 
 
 class RepositoryTools:
@@ -146,7 +117,11 @@ class RepositoryTools:
             content = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             return {"error": "file is not UTF-8 text"}
-        return {"path": relative, "content": content[:MAX_READ_CHARS], "truncated": len(content) > MAX_READ_CHARS}
+        return {
+            "path": relative,
+            "content": content[:MAX_READ_CHARS],
+            "truncated": len(content) > MAX_READ_CHARS,
+        }
 
     def write_file(self, arguments: dict[str, Any]) -> dict[str, Any]:
         relative, error = self._relative_path(arguments.get("path"))
@@ -175,18 +150,14 @@ class RepositoryTools:
 
 TOOLS: list[dict[str, Any]] = [
     {
-        "type": "function",
         "name": "list_repository_files",
         "description": "List tracked, non-sensitive repository files that may be inspected or changed.",
-        "strict": True,
-        "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
     },
     {
-        "type": "function",
         "name": "read_repository_file",
         "description": "Read one existing tracked, non-sensitive repository text file.",
-        "strict": True,
-        "parameters": {
+        "input_schema": {
             "type": "object",
             "properties": {"path": {"type": "string"}},
             "required": ["path"],
@@ -194,11 +165,9 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "type": "function",
         "name": "write_repository_file",
         "description": "Replace one existing tracked, non-sensitive repository text file with the complete revised content.",
-        "strict": True,
-        "parameters": {
+        "input_schema": {
             "type": "object",
             "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
             "required": ["path", "content"],
@@ -208,88 +177,112 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-class OpenAIRemediationClient:
+class AnthropicRemediationClient:
     def __init__(self, repository: Path):
         self.repository = repository.resolve()
-        self.model = os.environ.get("OPENAI_MODEL", "gpt-5.6-terra").strip() or "gpt-5.6-terra"
+        self.api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        self.model = os.environ.get("ANTHROPIC_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
-    def _client(self) -> tuple[OpenAI, str]:
-        identity_provider_id = os.environ.get("OPENAI_IDENTITY_PROVIDER_ID", "").strip()
-        service_account_id = os.environ.get("OPENAI_SERVICE_ACCOUNT_ID", "").strip()
-        audience = os.environ.get("OPENAI_WIF_AUDIENCE", "").strip()
-        wif_values = (identity_provider_id, service_account_id, audience)
-        if any(wif_values):
-            if not all(wif_values):
-                raise OpenAIProviderError(
-                    "OpenAI WIF requires OPENAI_IDENTITY_PROVIDER_ID, "
-                    "OPENAI_SERVICE_ACCOUNT_ID, and OPENAI_WIF_AUDIENCE together."
-                )
-            return (
-                OpenAI(
-                    workload_identity={
-                        "identity_provider_id": identity_provider_id,
-                        "service_account_id": service_account_id,
-                        "provider": _github_actions_oidc_token_provider(audience),
-                    }
-                ),
-                "github_actions_wif",
+    def _request(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if not self.api_key:
+            raise AnthropicProviderError(
+                "ANTHROPIC_API_KEY is required. Add it as a GitHub Actions secret; "
+                "do not grant it GitHub permissions."
             )
-
-        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-        if api_key:
-            return OpenAI(api_key=api_key), "api_key_fallback"
-        raise OpenAIProviderError(
-            "Configure OpenAI WIF variables or the temporary OPENAI_API_KEY fallback."
+        payload = {
+            "model": self.model,
+            "max_tokens": 4096,
+            "messages": messages,
+            "tools": TOOLS,
+            "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
+        }
+        request = urllib.request.Request(
+            ANTHROPIC_MESSAGES_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "content-type": "application/json",
+                "x-api-key": self.api_key,
+                "anthropic-version": ANTHROPIC_API_VERSION,
+            },
+            method="POST",
         )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as error:
+            details = error.read().decode("utf-8", errors="replace")[-2_000:]
+            raise AnthropicProviderError(
+                f"Anthropic API returned HTTP {error.code}: {details}"
+            ) from error
+        except urllib.error.URLError as error:
+            raise AnthropicProviderError(f"Anthropic API request failed: {error.reason}") from error
+        try:
+            result = json.loads(body)
+        except json.JSONDecodeError as error:
+            raise AnthropicProviderError("Anthropic API returned invalid JSON.") from error
+        if not isinstance(result, dict):
+            raise AnthropicProviderError("Anthropic API returned an invalid response payload.")
+        return result
 
-    def run(self, prompt: str) -> OpenAIResult:
-        client, auth_mode = self._client()
+    def run(self, prompt: str) -> AnthropicResult:
         repository_tools = RepositoryTools(self.repository)
-        input_items: list[Any] = [{"role": "user", "content": prompt}]
+        messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
         tool_call_count = 0
         response_id = ""
+        usage: dict[str, int] = {}
 
-        try:
-            for _ in range(MAX_TOOL_TURNS):
-                response = client.responses.create(
+        for _ in range(MAX_TOOL_TURNS):
+            response = self._request(messages)
+            response_id = str(response.get("id", ""))
+            response_usage = response.get("usage", {})
+            if isinstance(response_usage, dict):
+                usage = {
+                    key: value
+                    for key, value in response_usage.items()
+                    if isinstance(key, str) and isinstance(value, int)
+                }
+            content = response.get("content", [])
+            if not isinstance(content, list):
+                raise AnthropicProviderError("Anthropic API response did not include content blocks.")
+            tool_calls = [
+                block
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "tool_use"
+            ]
+            if not tool_calls:
+                summary = "\n".join(
+                    str(block.get("text", ""))
+                    for block in content
+                    if isinstance(block, dict) and block.get("type") == "text"
+                ).strip()
+                return AnthropicResult(
+                    summary=summary,
+                    response_id=response_id,
                     model=self.model,
-                    input=input_items,
-                    tools=TOOLS,
-                    tool_choice="auto",
-                    parallel_tool_calls=False,
-                    reasoning={"effort": "medium"},
-                    store=False,
+                    tool_call_count=tool_call_count,
+                    usage=usage,
                 )
-                response_id = response.id
-                function_calls = [item for item in response.output if item.type == "function_call"]
-                if not function_calls:
-                    return OpenAIResult(
-                        summary=response.output_text,
-                        response_id=response_id,
-                        model=self.model,
-                        auth_mode=auth_mode,
-                        tool_call_count=tool_call_count,
-                    )
 
-                input_items.extend(response.output)
-                for call in function_calls:
-                    tool_call_count += 1
-                    if tool_call_count > MAX_TOOL_CALLS:
-                        raise OpenAIProviderError("OpenAI exceeded the remediation tool-call limit.")
-                    try:
-                        arguments = json.loads(call.arguments)
-                    except json.JSONDecodeError:
-                        result = {"error": "tool arguments were not valid JSON"}
-                    else:
-                        result = repository_tools.call(call.name, arguments)
-                    input_items.append(
-                        {
-                            "type": "function_call_output",
-                            "call_id": call.call_id,
-                            "output": json.dumps(result, ensure_ascii=False),
-                        }
-                    )
-        except APIError as error:
-            raise OpenAIProviderError(f"OpenAI API request failed: {error}") from error
+            messages.append({"role": "assistant", "content": content})
+            tool_results: list[dict[str, Any]] = []
+            for call in tool_calls:
+                tool_call_count += 1
+                if tool_call_count > MAX_TOOL_CALLS:
+                    raise AnthropicProviderError("Anthropic exceeded the remediation tool-call limit.")
+                name = call.get("name")
+                arguments = call.get("input")
+                if not isinstance(name, str) or not isinstance(arguments, dict):
+                    result = {"error": "invalid tool call from Anthropic"}
+                else:
+                    result = repository_tools.call(name, arguments)
+                tool_results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": str(call.get("id", "")),
+                        "content": json.dumps(result, ensure_ascii=False),
+                        "is_error": "error" in result,
+                    }
+                )
+            messages.append({"role": "user", "content": tool_results})
 
-        raise OpenAIProviderError("OpenAI exceeded the remediation turn limit.")
+        raise AnthropicProviderError("Anthropic exceeded the remediation turn limit.")

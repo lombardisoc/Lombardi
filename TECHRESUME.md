@@ -19,16 +19,16 @@ The POC implements a GitHub Actions security-remediation pipeline with these pro
 - always analyzes and remediates the current `develop` branch;
 - performs an initial dependency installation and build before any remediation;
 - runs Trivy dependency and configuration/secret scans in parallel;
-- sends compact, sanitized dependency/misconfiguration findings and repository context to OpenAI Responses API through a Python agent;
-- keeps secret-scanner findings out of the OpenAI request and requires human revocation/rotation;
-- uses constrained OpenAI function tools for repository reads and writes; Git, GitHub APIs, shell execution, and network tools are not available to the model;
+- sends compact, sanitized dependency/misconfiguration findings and repository context to Anthropic Messages API through a Python agent;
+- keeps secret-scanner findings out of the Claude request and requires human revocation/rotation;
+- uses constrained Claude tools for repository reads and writes; Git, GitHub APIs, shell execution, and network tools are not available to the model;
 - validates installation, build, tests, and Trivy rescans after a change;
 - reports remaining HIGH/CRITICAL findings and rejects PR publication while any possible secret remains;
 - runs SonarQube Cloud or SonarQube Server when configured;
 - removes temporary scanner/agent files and rejects changes to protected CI control files;
 - creates a **draft** PR to `develop` and never merges it.
 
-The implementation is suitable for a controlled POC. It is not yet evidence of a successful end-to-end integration: that requires one real OpenAI response, artifacts, a valid build/test/rescan, and a draft PR visible in GitHub.
+The implementation is suitable for a controlled POC. It is not yet evidence of a successful end-to-end integration: that requires one real Claude response, artifacts, a valid build/test/rescan, and a draft PR visible in GitHub.
 
 ## 2. Implemented files
 
@@ -38,8 +38,7 @@ The implementation is suitable for a controlled POC. It is not yet evidence of a
 | `.github/scripts/detect-framework.sh` | Language, framework, package-manager, SDK, and manifest detection |
 | `.github/scripts/run-project-command.sh` | Portable install/build/test execution |
 | `.github/agent/agent.py` | Findings ingestion, skill loading, context selection, protected-file enforcement, and reporting |
-| `.github/agent/openai_provider.py` | OpenAI Responses API client, GitHub Actions WIF authentication, and constrained repository tools |
-| `.github/agent/requirements.txt` | Pinned OpenAI Python SDK dependency |
+| `.github/agent/anthropic_provider.py` | Anthropic Messages API client and constrained repository tools |
 | `.github/agent/prompts.py` | Minimal-remediation instructions and guardrails |
 | `.github/skills/generic/SKILL.md` | Local remediation policy and future Skills Registry contract |
 | `.gitignore` | Excludes local security reports, temporary agent state, build output, and environment files |
@@ -74,7 +73,7 @@ push(develop) OR workflow_dispatch(main)
         +---------+----------+
                   |
                   v
-   Python agent -> OpenAI Responses API + constrained function tools
+   Python agent -> Anthropic Messages API + constrained client tools
                   |
           no changes? -> stop cleanly
                   |
@@ -132,26 +131,25 @@ Open **Settings -> Actions -> General**:
 
 The workflow still narrows permissions per job. Scan/build jobs have `contents: read`; only the final remediation job receives `contents: write` and `pull-requests: write`.
 
-### 4.3 OpenAI authentication: WIF preferred
+### 4.3 Anthropic authentication
 
-The remediation job requests a GitHub OIDC token and exchanges it for a short-lived OpenAI access token. No permanent OpenAI credential is required in GitHub when WIF is configured.
+Create a scoped Anthropic API key in an Anthropic Console project dedicated to this POC. Store it at **Settings -> Secrets and variables -> Actions -> Secrets**:
 
-In the OpenAI project, create a GitHub Actions Workload Identity Provider and map it to a service account with only `api.model.request`. Use issuer `https://token.actions.githubusercontent.com` and an exact audience such as `https://api.openai.com/v1`. Restrict mappings to repository `lombardisoc/Lombardi` and workflow path `.github/workflows/security-remediation.yml`. The automatic `develop` trigger and manual `main` trigger produce different OIDC refs, so create a narrow mapping for each permitted ref or use an approved environment claim.
-
-Store these non-secret identifiers at **Settings -> Secrets and variables -> Actions -> Variables**:
-
-| Variable | Required for WIF | Purpose |
+| Secret | Required | Purpose |
 |---|---:|---|
-| `OPENAI_WIF_AUDIENCE` | Yes | Exact audience configured in OpenAI WIF |
-| `OPENAI_IDENTITY_PROVIDER_ID` | Yes | OpenAI Workload Identity Provider identifier |
-| `OPENAI_SERVICE_ACCOUNT_ID` | Yes | OpenAI service account identifier used by the workflow |
-| `OPENAI_MODEL` | No | Defaults to `gpt-5.6-terra` |
+| `ANTHROPIC_API_KEY` | Yes | Authenticates only Anthropic Messages API requests |
 
-For a temporary first-run fallback only, store the API key you already created as `OPENAI_API_KEY` under **Actions Secrets**. WIF takes precedence whenever all three WIF variables are configured. Remove `OPENAI_API_KEY` after WIF succeeds. Do not create a custom `GITHUB_TOKEN`; GitHub creates its short-lived token automatically for the final PR operation.
+Store this non-secret optional model selector at **Settings -> Secrets and variables -> Actions -> Variables**:
+
+| Variable | Required | Purpose |
+|---|---:|---|
+| `ANTHROPIC_MODEL` | No | Defaults to `claude-sonnet-4-20250514` |
+
+The API key must have no GitHub permissions and must never be printed, committed, or provided to the model. Do not create a custom `GITHUB_TOKEN`; GitHub creates its short-lived token automatically for the final PR operation.
 
 ### 4.4 Sonar configuration
 
-Sonar is optional at workflow syntax level so the Trivy/OpenAI POC can run before Sonar onboarding. It is required to demonstrate the complete requested flow.
+Sonar is optional at workflow syntax level so the Trivy/Claude POC can run before Sonar onboarding. It is required to demonstrate the complete requested flow.
 
 #### Option A - SonarQube Cloud
 
@@ -234,7 +232,7 @@ Recommended rules after the first bootstrap push:
 - block force pushes and deletion;
 - never configure automatic merge for the agent PR.
 
-Do not make the security-remediation workflow itself a required check on `develop` until its first successful run exists and the team has evaluated its execution time and Copilot usage cost.
+Do not make the security-remediation workflow itself a required check on `develop` until its first successful run exists and the team has evaluated its execution time and Claude API cost.
 
 ## 5. Safe first upload sequence
 
@@ -288,7 +286,7 @@ Do not declare the integration complete until one real run proves all applicable
 - initial dependency install and build succeed before scans;
 - both Trivy jobs run in parallel and upload JSON artifacts;
 - secret `Match` values are absent from uploaded code-scan artifacts;
-- OpenAI authenticates through WIF (or the temporary `OPENAI_API_KEY` fallback) and the agent report is uploaded;
+- Claude authenticates through `ANTHROPIC_API_KEY` and the agent report is uploaded;
 - if findings are remediable, changed files are limited and control files are untouched;
 - install, build, tests, and both rescans succeed;
 - remaining HIGH/CRITICAL findings are summarized in the run and PR, while zero possible secrets are required;
@@ -303,13 +301,13 @@ If the PR causes other `pull_request` workflows to appear in an approval-require
 
 | Severity | Finding | Resolution |
 |---|---|---|
-| High | The GitHub Copilot monthly quota blocked run `#4`, preventing a complete POC validation | Replaced Copilot with OpenAI Responses API. GitHub Actions WIF is preferred so the job receives a short-lived OpenAI credential through OIDC; `OPENAI_API_KEY` is only a transitional fallback |
-| Medium | Run `#4` reached the former Copilot remediation agent but GitHub rejected the request because the token owner's monthly quota was exhausted; the exception also prevented the diagnostic report from being created | That historical failure motivated the provider migration. The active OpenAI agent writes a structured `openai_error` artifact with the failure and current changes, then exits non-zero so no validation or PR can run |
+| High | The GitHub Copilot monthly quota blocked run `#4`, preventing a complete POC validation | Replaced Copilot and the interim OpenAI implementation with Anthropic Messages API using a dedicated `ANTHROPIC_API_KEY` secret |
+| Medium | Run `#4` reached the former Copilot remediation agent but GitHub rejected the request because the token owner's monthly quota was exhausted | The active Claude agent writes a structured `anthropic_error` artifact with the failure and current changes, then exits non-zero so no validation or PR can run |
 | Medium | Run `#3` completed Copilot remediation, install, build, six tests, and both rescans, but a POC-added zero-HIGH gate prevented the requested draft PR even when upstream findings had no fixed version | Aligned policy with the original requirement: build/tests and secret findings remain blocking; residual HIGH/CRITICAL findings are visible in the step summary, artifacts, and draft PR for human review |
 | High | The initial POC commit accidentally tracked three local Python 3.14 `.pyc` files; the GitHub Python 3.12 runner then generated different bytecode under the protected `.github/agent/__pycache__` path | Removed all tracked bytecode, disabled bytecode in both the workflow environment and agent process, and ignored Python cache files; actual Copilot changes in run `#2` were limited to `package.json` and `package-lock.json` |
 | High | The first live GitHub run reached both Trivy jobs, but each action failed because its job-local `reports/trivy` directory did not exist | Added explicit output-directory preparation inside both isolated scan jobs and before remediation rescans; enabled development-dependency scanning for dependency coverage |
-| High | The former Copilot implementation could have been configured with the same `GITHUB_TOKEN` used for write operations | The active OpenAI WIF path uses no stored bearer credential; the API-key fallback is isolated in `OPENAI_API_KEY` and is never used for GitHub writes |
-| High | Trivy secret reports could persist the exact detected secret in artifacts or expose its source file to the model | Added deterministic `jq` redaction of every `Match` field, excluded all secret findings/source paths from OpenAI remediation, and made any remaining secret block the run/PR; these findings require manual revocation/rotation |
+| High | The former Copilot implementation could have been configured with the same `GITHUB_TOKEN` used for write operations | `ANTHROPIC_API_KEY` is isolated in the agent process and is never used for GitHub writes |
+| High | Trivy secret reports could persist the exact detected secret in artifacts or expose its source file to the model | Added deterministic `jq` redaction of every `Match` field, excluded all secret findings/source paths from Claude remediation, and made any remaining secret block the run/PR; these findings require manual revocation/rotation |
 | Medium | A model could request arbitrary local commands or Git operations | The active provider exposes only constrained list/read/write function tools; it has no shell, Git, GitHub API, URL, MCP, or network tool |
 | Medium | Maven wrapper failures could fall back to system Maven and mask the original failure | Select wrapper or system Maven once, then fail on the real command result |
 | Medium | SonarQube Server was always skipped because `SONAR_ORGANIZATION` was mandatory | Split Cloud and Server steps with mutually exclusive, correct configuration conditions |
@@ -323,14 +321,13 @@ If the PR causes other `pull_request` workflows to appear in an approval-require
 - No workflow is triggered by untrusted fork pull requests.
 - Initial build code is executed only from controlled `develop` or from a manual `main` dispatch that checks out `develop`.
 - Job permissions default to `contents: read` and are elevated only in the final job.
-- The OpenAI request uses GitHub Actions WIF and an OIDC token when WIF identifiers are configured; no long-lived bearer secret is exposed to the job.
-- The agent falls back to `OPENAI_API_KEY` only when WIF identifiers are absent, so WIF can be introduced without blocking a first validation run.
+- The Claude request receives only `ANTHROPIC_API_KEY` in the agent process; it is never used for GitHub writes.
 - The model receives only three constrained function tools: list permitted tracked files, read one permitted tracked file, and replace one permitted tracked file.
 - Tool validation rejects protected CI paths, temporary paths, path traversal, symlinks, untracked files, `.env*` files, and common private-key extensions.
 - The model cannot invoke shell, Git, GitHub APIs, URLs, MCP servers, or arbitrary network tools.
-- Raw secret matches are removed before scan data reaches OpenAI or artifacts.
+- Raw secret matches are removed before scan data reaches Claude or artifacts.
 - Agent input is bounded by finding count, file count, file size, and registry response size.
-- Findings are compacted; secret findings and their source paths are never supplied to OpenAI.
+- Findings are compacted; secret findings and their source paths are never supplied to Claude.
 - Path traversal is rejected when building code context.
 - Modifications to workflow, agent, scripts, or skills fail the run before PR creation.
 - Build/test failures and any possible secret finding prevent PR creation.
@@ -352,17 +349,16 @@ The following checks passed on 2026-08-11:
 | Trivy output-path ownership audit | Passed: every Trivy `output:` parent is created inside its writer job |
 | Framework detection on Lombardi | Passed: TypeScript / React / Vite (vinext), npm, Node 22 |
 | Agent no-findings path | Passed: deterministic `no_findings` report and exit 0 |
-| Agent secret-isolation path | Passed: no Copilot call, no secret/path context, `manual_secret_attention` report, and blocking exit |
+| Agent secret-isolation path | Passed: no model call, no secret/path context, `manual_secret_attention` report, and blocking exit |
 | Agent bytecode-isolation path | Passed: agent execution creates no `__pycache__` or `.pyc` files |
-| OpenAI repository-tool guardrails | Passed: protected paths are rejected; only tracked non-sensitive files can be read or written |
-| OpenAI API-key fallback construction | Passed without a network request |
-| OpenAI WIF client construction | Passed with the required WIF identifiers and a simulated GitHub OIDC environment |
+| Claude repository-tool guardrails | Passed: protected paths are rejected; only tracked non-sensitive files can be read or written |
+| Claude tool-use loop | Passed with a simulated protected-file write and no network request |
 | ESLint | Passed |
 | Project build through the generic runner | Passed |
 | Project tests through the generic runner | Passed: 6 tests, 0 failures |
 | Git whitespace/error check | Passed (`git diff --check`) |
 
-The first live GitHub Actions execution proved trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches, then exposed missing job-local output directories. Run `#2` proved both corrected Trivy jobs and artifacts, installed Copilot CLI, authenticated the remediation agent, and produced dependency remediation changes; it then exposed Python bytecode as a protected-path false positive. Run `#3` proved the bytecode fix, Copilot remediation, dependency installation, build, all six tests, both rescans, artifact publication, and the security-posture calculation. It stopped only at the POC-added zero-HIGH gate because 11 HIGH findings remained, including two `image-size` findings with no published fixed version. Run `#4` proved the relaxed gate commit reached `develop`, both Trivy jobs remained healthy, and the agent stopped before validation after GitHub rejected Copilot for exhausted monthly quota. The provider is now OpenAI; a WIF or API-key-backed run must prove the final OpenAI, Sonar, cleanup, and draft-PR path.
+The first live GitHub Actions execution proved trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches, then exposed missing job-local output directories. Run `#2` proved both corrected Trivy jobs and artifacts, installed Copilot CLI, authenticated the remediation agent, and produced dependency remediation changes; it then exposed Python bytecode as a protected-path false positive. Run `#3` proved the bytecode fix, Copilot remediation, dependency installation, build, all six tests, both rescans, artifact publication, and the security-posture calculation. It stopped only at the POC-added zero-HIGH gate because 11 HIGH findings remained, including two `image-size` findings with no published fixed version. Run `#4` proved the relaxed gate commit reached `develop`, both Trivy jobs remained healthy, and the agent stopped before validation after GitHub rejected Copilot for exhausted monthly quota. The provider is now Claude; an API-key-backed run must prove the final Claude, Sonar, cleanup, and draft-PR path.
 
 The successful tests cover polling deduplication, queued SHA supersession, graph refresh scheduling, polyglot Front Door dependency detection, repository language/framework detection, and server rendering.
 
@@ -378,7 +374,7 @@ Those are mandatory first-run acceptance checks, not assumed successes.
 
 ### Model-driven file changes
 
-OpenAI can only use the agent's constrained repository function tools. It cannot call package managers or shell commands; dependency installation, build, tests, rescans, and PR creation remain explicit GitHub Actions steps. Tool calls are capped and may only replace existing tracked, non-sensitive files. For production, split model modification, validation, and PR publication into isolated jobs with a signed patch artifact.
+Claude can only use the agent's constrained repository client tools. It cannot call package managers or shell commands; dependency installation, build, tests, rescans, and PR creation remain explicit GitHub Actions steps. Tool calls are capped and may only replace existing tracked, non-sensitive files. For production, split model modification, validation, and PR publication into isolated jobs with a signed patch artifact.
 
 ### External Skills Registry
 
@@ -410,9 +406,8 @@ GitHub may place `pull_request` workflows caused by a `GITHUB_TOKEN`-created PR 
 |---|---|---|
 | Manual run fails immediately | A branch other than `main` was selected | Dispatch from `main` |
 | Checkout of `develop` fails | Remote `develop` does not exist | Push/create `develop` before running |
-| OpenAI WIF authentication fails | The audience, provider ID, service account ID, claim mapping, or `id-token: write` permission is incomplete | Verify the three `OPENAI_WIF_*` variables, exact GitHub OIDC claims, and the OpenAI WIF mapping for this repository and workflow ref |
-| OpenAI fallback authentication fails | `OPENAI_API_KEY` is absent or invalid and WIF is not fully configured | Add the key as an Actions secret only for the first run, then complete WIF and remove it |
-| OpenAI API request is rejected | Project budget, model access, rate limits, or policy prevents the request | Inspect the OpenAI project usage and error in `remediation-agent-report`; keep the run blocked and do not create a PR |
+| Claude authentication fails | `ANTHROPIC_API_KEY` is absent, invalid, revoked, or unavailable to the Actions run | Create/rotate the key in the dedicated Anthropic project and update the Actions secret |
+| Claude API request is rejected | Project credits, model access, rate limits, or policy prevents the request | Inspect the Anthropic project usage and error in `remediation-agent-report`; keep the run blocked and do not create a PR |
 | PR creation is denied | Actions PR setting or token permissions block it | Enable **Allow GitHub Actions to create and approve pull requests** and review org policy |
 | Sonar is recorded as skipped | Required secret/variables are incomplete | Configure the complete Cloud or Server set, not a mixture |
 | SonarQube Cloud fails with duplicate analysis | Automatic Analysis remains enabled | Disable it under Sonar project Analysis Method |
@@ -427,7 +422,7 @@ To stop automatic consumption without deleting evidence:
 1. Disable **Security remediation POC** from the GitHub Actions workflow menu; or
 2. remove/comment the `push: branches: [develop]` trigger in a reviewed PR while keeping `workflow_dispatch`.
 
-To revoke agent access immediately, delete the OpenAI WIF mapping or disable the OpenAI service account. If the temporary fallback is enabled, delete `OPENAI_API_KEY` too. To disable optional integrations, delete the Sonar and Skills Registry secrets/variables. Existing open remediation PRs remain drafts and must be closed manually if no longer wanted.
+To revoke agent access immediately, delete `ANTHROPIC_API_KEY` from Actions and revoke it in Anthropic Console. To disable optional integrations, delete the Sonar and Skills Registry secrets/variables. Existing open remediation PRs remain drafts and must be closed manually if no longer wanted.
 
 ## 13. Recommended production hardening backlog
 
@@ -438,15 +433,15 @@ To revoke agent access immediately, delete the OpenAI WIF mapping or disable the
 5. Sign and version Skills Registry content and record skill hashes in every agent report.
 6. Add SARIF upload to GitHub code scanning where licensing and repository policy permit it.
 7. Generate an SBOM and retain remediation provenance.
-8. Add metrics for findings detected/fixed, remediation success rate, time to draft PR, false-positive rate, PR acceptance rate, and OpenAI/Actions cost.
+8. Add metrics for findings detected/fixed, remediation success rate, time to draft PR, false-positive rate, PR acceptance rate, and Anthropic/Actions cost.
 9. Move production execution to hardened ephemeral or self-hosted runners if internal package/Sonar endpoints are required.
-10. Add a recurring, reviewed update process for all pinned actions, Trivy, OpenAI SDK, and SDK versions.
+10. Add a recurring, reviewed update process for all pinned actions, Trivy, and supported Claude model versions.
 
 ## 14. Primary references
 
-- [OpenAI: GitHub Actions Workload Identity Federation](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions)
-- [OpenAI: Responses API function calling](https://developers.openai.com/api/docs/guides/function-calling)
-- [OpenAI: Model catalog](https://developers.openai.com/api/docs/models)
+- [Anthropic: Messages API](https://docs.anthropic.com/en/api/messages)
+- [Anthropic: Tool use](https://docs.anthropic.com/en/docs/agents-and-tools/tool-use/implement-tool-use)
+- [Anthropic: Pricing](https://docs.anthropic.com/en/docs/about-claude/pricing)
 - [GitHub: Managing Actions settings for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)
 - [GitHub: Triggering workflows and `GITHUB_TOKEN` behavior](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
 - [Trivy: Filesystem scanning](https://trivy.dev/docs/latest/target/filesystem/)
