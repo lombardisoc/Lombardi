@@ -1,6 +1,6 @@
 # Security Remediation POC - Technical Readiness Report
 
-**Repository:** `WashingtonYandun/Lombardi`
+**Repository:** `lombardisoc/Lombardi`
 
 **Local branch:** `develop`
 
@@ -101,7 +101,7 @@ push(develop) OR workflow_dispatch(main)
 The remote is already configured as:
 
 ```text
-https://github.com/WashingtonYandun/Lombardi.git
+https://github.com/lombardisoc/Lombardi.git
 ```
 
 Do the following in the GitHub repository before pushing the pipeline commit.
@@ -155,7 +155,7 @@ Sonar is optional at workflow syntax level so the Trivy/Copilot POC can run befo
 #### Option A - SonarQube Cloud
 
 1. Install/authorize the SonarQube Cloud GitHub integration.
-2. Import `WashingtonYandun/Lombardi` as a Sonar project.
+2. Import `lombardisoc/Lombardi` as a Sonar project.
 3. In **Project -> Administration -> Analysis Method**, disable **Automatic Analysis** because this POC uses CI-based analysis.
 4. Generate a project analysis token.
 5. Add these GitHub values:
@@ -302,6 +302,7 @@ If the PR causes other `pull_request` workflows to appear in an approval-require
 
 | Severity | Finding | Resolution |
 |---|---|---|
+| High | The initial POC commit accidentally tracked three local Python 3.14 `.pyc` files; the GitHub Python 3.12 runner then generated different bytecode under the protected `.github/agent/__pycache__` path | Removed all tracked bytecode, disabled bytecode in both the workflow environment and agent process, and ignored Python cache files; actual Copilot changes in run `#2` were limited to `package.json` and `package-lock.json` |
 | High | The first live GitHub run reached both Trivy jobs, but each action failed because its job-local `reports/trivy` directory did not exist | Added explicit output-directory preparation inside both isolated scan jobs and before remediation rescans; enabled development-dependency scanning for dependency coverage |
 | High | Copilot previously could receive the same `GITHUB_TOKEN` used for write operations | Removed the fallback. `COPILOT_TOKEN` is now mandatory, checkout credentials are not persisted, and the Copilot subprocess gets a minimal environment |
 | High | Trivy secret reports could persist the exact detected secret in artifacts or expose its source file to Copilot | Added deterministic `jq` redaction of every `Match` field, excluded all secret findings/source paths from Copilot remediation, and made any remaining secret block the run/PR; these findings require manual revocation/rotation |
@@ -347,12 +348,13 @@ The following checks passed on 2026-08-11:
 | Framework detection on Lombardi | Passed: TypeScript / React / Vite (vinext), npm, Node 22 |
 | Agent no-findings path | Passed: deterministic `no_findings` report and exit 0 |
 | Agent secret-isolation path | Passed: no Copilot call, no secret/path context, `manual_secret_attention` report, and blocking exit |
+| Agent bytecode-isolation path | Passed: agent execution creates no `__pycache__` or `.pyc` files |
 | ESLint | Passed |
 | Project build through the generic runner | Passed |
 | Project tests through the generic runner | Passed: 6 tests, 0 failures |
 | Git whitespace/error check | Passed (`git diff --check`) |
 
-The first live GitHub Actions execution additionally proved that trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches were working. Both scans then exposed the same missing job-local output-directory defect. The workflow now creates every Trivy output parent in the job that writes it; a new GitHub run is required to prove the corrected path and all downstream stages.
+The first live GitHub Actions execution proved trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches, then exposed missing job-local output directories. Run `#2` proved both corrected Trivy jobs and artifacts, installed Copilot CLI, authenticated the remediation agent, and produced dependency remediation changes. It then exposed Python bytecode as a protected-path false positive. Bytecode generation is now disabled; a subsequent run must prove validation, rescans, Sonar behavior, cleanup, and PR creation.
 
 The successful tests cover polling deduplication, queued SHA supersession, graph refresh scheduling, polyglot Front Door dependency detection, repository language/framework detection, and server rendering.
 

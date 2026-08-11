@@ -275,6 +275,7 @@ jobs:
       - name: Run remediation agent
         env:
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_TOKEN }}
+          PYTHONDONTWRITEBYTECODE: "1"
           SKILLS_REGISTRY_URL: ${{ vars.SKILLS_REGISTRY_URL }}
           SKILLS_REGISTRY_TOKEN: ${{ secrets.SKILLS_REGISTRY_TOKEN }}
         run: |

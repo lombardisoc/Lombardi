@@ -7,9 +7,12 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+sys.dont_write_bytecode = True
 
 from copilot import CopilotClient
 from prompts import build_prompt
