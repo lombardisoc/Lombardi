@@ -143,7 +143,7 @@ Store this non-secret optional model selector at **Settings -> Secrets and varia
 
 | Variable | Required | Purpose |
 |---|---:|---|
-| `ANTHROPIC_MODEL` | No | Defaults to `claude-sonnet-4-20250514` |
+| `ANTHROPIC_MODEL` | No | Defaults to `claude-sonnet-5`; set this only to pin a model enabled for the Anthropic project |
 
 The API key must have no GitHub permissions and must never be printed, committed, or provided to the model. Do not create a custom `GITHUB_TOKEN`; GitHub creates its short-lived token automatically for the final PR operation.
 
@@ -407,7 +407,7 @@ GitHub may place `pull_request` workflows caused by a `GITHUB_TOKEN`-created PR 
 | Manual run fails immediately | A branch other than `main` was selected | Dispatch from `main` |
 | Checkout of `develop` fails | Remote `develop` does not exist | Push/create `develop` before running |
 | Claude authentication fails | `ANTHROPIC_API_KEY` is absent, invalid, revoked, or unavailable to the Actions run | Create/rotate the key in the dedicated Anthropic project and update the Actions secret |
-| Claude API request is rejected | Project credits, model access, rate limits, or policy prevents the request | Inspect the Anthropic project usage and error in `remediation-agent-report`; keep the run blocked and do not create a PR |
+| Claude API request is rejected | Project credits, model access, rate limits, or policy prevents the request | Inspect the Anthropic project usage and error in `remediation-agent-report`; the current default is `claude-sonnet-5`, and `ANTHROPIC_MODEL` can pin another enabled model. Keep the run blocked and do not create a PR |
 | PR creation is denied | Actions PR setting or token permissions block it | Enable **Allow GitHub Actions to create and approve pull requests** and review org policy |
 | Sonar is recorded as skipped | Required secret/variables are incomplete | Configure the complete Cloud or Server set, not a mixture |
 | SonarQube Cloud fails with duplicate analysis | Automatic Analysis remains enabled | Disable it under Sonar project Analysis Method |

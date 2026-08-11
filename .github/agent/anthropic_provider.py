@@ -14,7 +14,9 @@ from typing import Any
 
 ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_API_VERSION = "2023-06-01"
-DEFAULT_MODEL = "claude-sonnet-4-20250514"
+# Claude API model identifiers are provider-managed snapshots. Keep this as a
+# current alias and allow the repository variable to pin a different model.
+DEFAULT_MODEL = "claude-sonnet-5"
 MAX_TOOL_TURNS = 12
 MAX_TOOL_CALLS = 40
 MAX_FILE_BYTES = 1_000_000

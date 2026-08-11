@@ -272,7 +272,7 @@ jobs:
       - name: Run remediation agent
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-sonnet-4-20250514' }}
+          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-sonnet-5' }}
           PYTHONDONTWRITEBYTECODE: "1"
           SKILLS_REGISTRY_URL: ${{ vars.SKILLS_REGISTRY_URL }}
           SKILLS_REGISTRY_TOKEN: ${{ secrets.SKILLS_REGISTRY_TOKEN }}
