@@ -22,13 +22,13 @@ The POC implements a GitHub Actions security-remediation pipeline with these pro
 - sends compact, sanitized dependency/misconfiguration findings and repository context to Anthropic Messages API through a Python agent;
 - keeps secret-scanner findings out of the Claude request and requires human revocation/rotation;
 - uses constrained Claude tools for repository reads and writes; Git, GitHub APIs, shell execution, and network tools are not available to the model;
-- validates installation, build, tests, and Trivy rescans after a change;
+- always executes installation, build, tests, and both Trivy rescans after the agent, even when no change is proposed or the agent reports an error;
 - reports remaining HIGH/CRITICAL findings and rejects PR publication while any possible secret remains;
 - runs SonarQube Cloud or SonarQube Server when configured;
 - removes temporary scanner/agent files and rejects changes to protected CI control files;
 - creates a **draft** PR to `develop` and never merges it.
 
-The implementation is suitable for a controlled POC. It is not yet evidence of a successful end-to-end integration: that requires one real Claude response, artifacts, a valid build/test/rescan, and a draft PR visible in GitHub.
+The implementation is suitable for a controlled POC. It is not yet evidence of a successful end-to-end integration: that requires one real Claude response, artifacts, a valid build/test/rescan, and a draft PR visible in GitHub. A remediation-agent error is recorded but does not suppress the later validation, rescan, Sonar-status, or cleanup stages; it does prevent PR creation and makes the final job fail.
 
 ## 2. Implemented files
 
