@@ -492,6 +492,8 @@ jobs:
           fi
 
       - name: Create successful remediation pull request
+        id: successful_pr
+        continue-on-error: true
         if: >-
           always() &&
           steps.agent.outcome == 'success' &&
@@ -570,6 +572,8 @@ jobs:
           EOF
 
       - name: Create failed-validation recommendations pull request
+        id: recommendations_pr
+        continue-on-error: true
         if: >-
           always() &&
           steps.agent.outcome == 'success' &&
@@ -605,6 +609,20 @@ jobs:
             The complete evidence is available in workflow run ${{ github.run_id }}
             artifacts. Resolve the failures and re-run the workflow before any merge.
           draft: true
+
+      - name: Record pull request publication status
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Pull request publication"
+            echo
+            echo "- Successful-remediation PR attempt: ${{ steps.successful_pr.outcome }}"
+            echo "- Failed-validation recommendations PR attempt: ${{ steps.recommendations_pr.outcome }}"
+            echo
+            echo "PR publication is non-blocking. Review the failed step log and repository Actions permissions if an attempt did not succeed."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Enforce complete workflow outcome
         if: always()
