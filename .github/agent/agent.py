@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trivy-to-Copilot remediation agent for the GitHub Actions POC."""
+"""Trivy-to-OpenAI remediation agent for the GitHub Actions POC."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from copilot import CopilotClient, CopilotError
+from openai_provider import OpenAIProviderError, OpenAIRemediationClient
 from prompts import build_prompt
 
 MAX_FINDINGS = 200
@@ -156,7 +156,7 @@ def relevant_code_context(repository: Path, findings: list[dict[str, Any]]) -> s
         sections.append(f"### {relative}\n<file>\n{content}\n</file>")
         if len(sections) >= MAX_CONTEXT_FILES:
             break
-    return "\n\n".join(sections) or "Copilot may inspect tracked repository files directly."
+    return "\n\n".join(sections) or "Use repository tools to inspect tracked repository files."
 
 
 def changed_files(repository: Path) -> list[str]:
@@ -220,7 +220,7 @@ def main() -> int:
         )
         print(
             "Trivy found possible secrets. Their values and source files are intentionally "
-            "excluded from Copilot; revoke/rotate and remediate them manually."
+            "excluded from the OpenAI request; revoke/rotate and remediate them manually."
         )
         return 2
 
@@ -232,12 +232,12 @@ def main() -> int:
         relevant_code_context(repository, remediable_findings),
     )
     try:
-        copilot_output = CopilotClient(repository).run(prompt)
-    except CopilotError as error:
+        openai_result = OpenAIRemediationClient(repository).run(prompt)
+    except OpenAIProviderError as error:
         write_report(
             report_output,
             {
-                "status": "copilot_error",
+                "status": "openai_error",
                 "finding_count": len(findings),
                 "remediable_finding_count": len(remediable_findings),
                 "manual_secret_count": len(secret_findings),
@@ -245,7 +245,7 @@ def main() -> int:
                 "error": str(error),
             },
         )
-        print(f"Copilot remediation failed: {error}", file=sys.stderr)
+        print(f"OpenAI remediation failed: {error}", file=sys.stderr)
         return 3
     changes = changed_files(repository)
     protected_changes = [
@@ -264,7 +264,7 @@ def main() -> int:
             },
         )
         raise RuntimeError(
-            "Copilot modified protected CI control files: " + ", ".join(protected_changes)
+            "OpenAI modified protected CI control files: " + ", ".join(protected_changes)
         )
 
     write_report(
@@ -275,10 +275,15 @@ def main() -> int:
             "remediable_finding_count": len(remediable_findings),
             "manual_secret_count": len(secret_findings),
             "changed_files": changes,
-            "copilot_summary": copilot_output[-4_000:],
+            "provider": "openai",
+            "auth_mode": openai_result.auth_mode,
+            "model": openai_result.model,
+            "response_id": openai_result.response_id,
+            "tool_call_count": openai_result.tool_call_count,
+            "openai_summary": openai_result.summary[-4_000:],
         },
     )
-    print(copilot_output)
+    print(openai_result.summary)
     return 0
 
 

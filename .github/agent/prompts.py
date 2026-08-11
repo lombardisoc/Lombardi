@@ -48,7 +48,8 @@ def build_prompt(
 ## Relevant repository context
 {code_context}
 
-Implement the safe remediations directly in the working tree. Inspect additional repository
-files when necessary, but remain within the stated scope. Finish with a concise summary of
-changed files, findings addressed, and any findings intentionally left unresolved.
+Use the supplied repository tools to inspect and modify files. You may only modify existing,
+tracked source, dependency manifest, lockfile, or configuration files accepted by those tools.
+Do not write files by any other means. Finish with a concise summary of changed files, findings
+addressed, and any findings intentionally left unresolved.
 """.strip()

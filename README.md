@@ -90,16 +90,17 @@ remediation checkout is based on `develop`, preventing unrelated `main` differen
 leaking into a pull request whose target is `develop`.
 
 The pipeline performs an initial build, runs dependency and code/configuration Trivy scans
-in parallel, invokes GitHub Copilot CLI through the Python remediation agent, validates the
-result, rescans it, runs Sonar when configured, and opens a draft pull request targeting
-`develop`. It never merges the pull request.
+in parallel, invokes OpenAI Responses API through the Python remediation agent with constrained
+repository tools, validates the result, rescans it, runs Sonar when configured, and opens a
+draft pull request targeting `develop`. It never merges the pull request.
 
 Repository configuration:
 
 - Enable **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**.
-- Add a fine-grained `COPILOT_TOKEN` repository secret with the **Copilot Requests**
-  account permission and no repository write permissions. The workflow deliberately keeps this
-  Copilot credential separate from the short-lived `GITHUB_TOKEN` used to create the PR.
+- Configure OpenAI Workload Identity Federation and add `OPENAI_WIF_AUDIENCE`,
+  `OPENAI_IDENTITY_PROVIDER_ID`, and `OPENAI_SERVICE_ACCOUNT_ID` as repository variables.
+  This uses a short-lived GitHub OIDC credential instead of a stored OpenAI key. For a temporary
+  first run only, `OPENAI_API_KEY` may be stored as an Actions secret and removed after WIF works.
 - For SonarQube Cloud, add the `SONAR_TOKEN` secret and the
   `SONAR_PROJECT_KEY` and `SONAR_ORGANIZATION` repository variables.
 - For SonarQube Server, also set the `SONAR_HOST_URL` repository variable.
