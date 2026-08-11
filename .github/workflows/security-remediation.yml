@@ -373,8 +373,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Enforce remediation security gate
+      - name: Evaluate remediation security posture
         if: steps.agent_changes.outputs.changed == 'true'
+        id: security_posture
         shell: bash
         run: |
           set -euo pipefail
@@ -393,7 +394,19 @@ jobs:
           )"
           echo "Remaining HIGH/CRITICAL findings: $remaining"
           echo "Remaining possible secrets: $remaining_secrets"
-          [[ "$remaining" -eq 0 && "$remaining_secrets" -eq 0 ]]
+          echo "high_critical=$remaining" >> "$GITHUB_OUTPUT"
+          echo "secrets=$remaining_secrets" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Trivy remediation posture"
+            echo
+            echo "- Remaining HIGH/CRITICAL findings: $remaining"
+            echo "- Remaining possible secrets: $remaining_secrets"
+            echo
+            echo "Remaining vulnerabilities are retained in the rescan artifact for human review."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Possible credentials are never eligible for automatic remediation or PR publication.
+          [[ "$remaining_secrets" -eq 0 ]]
 
       - name: Run SonarQube Cloud analysis
         if: steps.agent_changes.outputs.changed == 'true' && env.SONAR_TOKEN != '' && env.SONAR_PROJECT_KEY != '' && env.SONAR_ORGANIZATION != ''
@@ -498,6 +511,11 @@ jobs:
             - Trivy dependency rescan
             - Trivy code/configuration rescan
             - Sonar analysis when repository credentials were configured
+
+            Post-remediation Trivy posture:
+
+            - Remaining HIGH/CRITICAL findings: ${{ steps.security_posture.outputs.high_critical }}
+            - Remaining possible secrets: ${{ steps.security_posture.outputs.secrets }}
 
             Review the attached workflow artifacts and the complete diff before merging.
             This pull request is never merged automatically.

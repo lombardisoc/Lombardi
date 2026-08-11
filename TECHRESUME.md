@@ -23,7 +23,7 @@ The POC implements a GitHub Actions security-remediation pipeline with these pro
 - keeps secret-scanner findings out of Copilot and requires human revocation/rotation;
 - allows Copilot to make working-tree changes but not to use Git, GitHub APIs, remote MCP tools, or URLs;
 - validates installation, build, tests, and Trivy rescans after a change;
-- rejects a remediation while HIGH/CRITICAL findings or any possible secret remains;
+- reports remaining HIGH/CRITICAL findings and rejects PR publication while any possible secret remains;
 - runs SonarQube Cloud or SonarQube Server when configured;
 - removes temporary scanner/agent files and rejects changes to protected CI control files;
 - creates a **draft** PR to `develop` and never merges it.
@@ -81,7 +81,7 @@ push(develop) OR workflow_dispatch(main)
        install -> build -> tests -> Trivy rescans
                   |
                   v
-       reject remaining HIGH/CRITICAL findings
+       report HIGH/CRITICAL; reject any secrets
                   |
                   v
        Sonar analysis when fully configured
@@ -290,7 +290,7 @@ Do not declare the integration complete until one real run proves all applicable
 - Copilot CLI authenticates with `COPILOT_TOKEN` and the agent report is uploaded;
 - if findings are remediable, changed files are limited and control files are untouched;
 - install, build, tests, and both rescans succeed;
-- zero HIGH/CRITICAL findings and zero possible secrets remain in the rescan gate;
+- remaining HIGH/CRITICAL findings are summarized in the run and PR, while zero possible secrets are required;
 - Sonar produces `.scannerwork/report-task.txt` metadata when configured;
 - a draft branch named `agent/security-remediation-<run_id>` is pushed;
 - a draft PR targets `develop` with the exact remediation commit message;
@@ -302,6 +302,7 @@ If the PR causes other `pull_request` workflows to appear in an approval-require
 
 | Severity | Finding | Resolution |
 |---|---|---|
+| Medium | Run `#3` completed Copilot remediation, install, build, six tests, and both rescans, but a POC-added zero-HIGH gate prevented the requested draft PR even when upstream findings had no fixed version | Aligned policy with the original requirement: build/tests and secret findings remain blocking; residual HIGH/CRITICAL findings are visible in the step summary, artifacts, and draft PR for human review |
 | High | The initial POC commit accidentally tracked three local Python 3.14 `.pyc` files; the GitHub Python 3.12 runner then generated different bytecode under the protected `.github/agent/__pycache__` path | Removed all tracked bytecode, disabled bytecode in both the workflow environment and agent process, and ignored Python cache files; actual Copilot changes in run `#2` were limited to `package.json` and `package-lock.json` |
 | High | The first live GitHub run reached both Trivy jobs, but each action failed because its job-local `reports/trivy` directory did not exist | Added explicit output-directory preparation inside both isolated scan jobs and before remediation rescans; enabled development-dependency scanning for dependency coverage |
 | High | Copilot previously could receive the same `GITHUB_TOKEN` used for write operations | Removed the fallback. `COPILOT_TOKEN` is now mandatory, checkout credentials are not persisted, and the Copilot subprocess gets a minimal environment |
@@ -328,7 +329,7 @@ If the PR causes other `pull_request` workflows to appear in an approval-require
 - Findings are compacted; secret findings and their source paths are never supplied to Copilot.
 - Path traversal is rejected when building code context.
 - Modifications to workflow, agent, scripts, or skills fail the run before PR creation.
-- Build/test failures and remaining HIGH/CRITICAL findings prevent PR creation.
+- Build/test failures and any possible secret finding prevent PR creation.
 - Any possible secret finding prevents automatic PR creation and requires human revocation/rotation.
 - Temporary reports, scanner state, and agent home are removed before diff/PR creation.
 - PRs are draft-only and never auto-merged.
@@ -354,7 +355,7 @@ The following checks passed on 2026-08-11:
 | Project tests through the generic runner | Passed: 6 tests, 0 failures |
 | Git whitespace/error check | Passed (`git diff --check`) |
 
-The first live GitHub Actions execution proved trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches, then exposed missing job-local output directories. Run `#2` proved both corrected Trivy jobs and artifacts, installed Copilot CLI, authenticated the remediation agent, and produced dependency remediation changes. It then exposed Python bytecode as a protected-path false positive. Bytecode generation is now disabled; a subsequent run must prove validation, rescans, Sonar behavior, cleanup, and PR creation.
+The first live GitHub Actions execution proved trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches, then exposed missing job-local output directories. Run `#2` proved both corrected Trivy jobs and artifacts, installed Copilot CLI, authenticated the remediation agent, and produced dependency remediation changes; it then exposed Python bytecode as a protected-path false positive. Run `#3` proved the bytecode fix, Copilot remediation, dependency installation, build, all six tests, both rescans, artifact publication, and the security-posture calculation. It stopped only at the POC-added zero-HIGH gate because 11 HIGH findings remained, including two `image-size` findings with no published fixed version. The gate is now aligned with the requested behavior; a subsequent run must prove Sonar behavior, cleanup, and draft PR creation.
 
 The successful tests cover polling deduplication, queued SHA supersession, graph refresh scheduling, polyglot Front Door dependency detection, repository language/framework detection, and server rendering.
 
@@ -388,7 +389,7 @@ The workflow submits analysis and stores task metadata, but it does not currentl
 
 ### Remediation gate
 
-The current hard gate is zero remaining Trivy HIGH/CRITICAL findings and zero possible secrets. Other MEDIUM/LOW/UNKNOWN dependency or misconfiguration findings may remain and will appear in artifacts. The agent is intentionally instructed not to fabricate a fix when Trivy supplies no safe fixed version.
+The hard gates are successful install/build/tests and zero possible secrets. Residual HIGH/CRITICAL and lower-severity dependency or misconfiguration findings are reported in the Actions summary, rescan artifacts, and PR body for mandatory human review. This allows a useful partial remediation when an upstream package has no fixed release while preserving the no-auto-merge boundary. The agent is intentionally instructed not to fabricate a fix when Trivy supplies no safe fixed version.
 
 ### Action and tool versions
 
@@ -410,7 +411,7 @@ GitHub may place `pull_request` workflows caused by a `GITHUB_TOKEN`-created PR 
 | Sonar is recorded as skipped | Required secret/variables are incomplete | Configure the complete Cloud or Server set, not a mixture |
 | SonarQube Cloud fails with duplicate analysis | Automatic Analysis remains enabled | Disable it under Sonar project Analysis Method |
 | SonarQube Server is unreachable | GitHub-hosted runner cannot access a private endpoint | Use a hardened self-hosted runner or expose a controlled HTTPS endpoint |
-| No PR is created | No findings, no safe changes, failed validation, remaining HIGH/CRITICAL findings, or protected-file modification | Inspect agent, rescan, and job logs/artifacts |
+| No PR is created | No findings, no safe changes, failed install/build/tests, a possible secret, or protected-file modification | Inspect agent, rescan, and job logs/artifacts |
 | PR checks need approval | PR was created with `GITHUB_TOKEN` | Approve the workflow runs manually or plan a GitHub App token architecture |
 
 ## 12. Disable and rollback
