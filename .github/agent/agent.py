@@ -14,7 +14,7 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from copilot import CopilotClient
+from copilot import CopilotClient, CopilotError
 from prompts import build_prompt
 
 MAX_FINDINGS = 200
@@ -231,7 +231,22 @@ def main() -> int:
         remediable_findings,
         relevant_code_context(repository, remediable_findings),
     )
-    copilot_output = CopilotClient(repository).run(prompt)
+    try:
+        copilot_output = CopilotClient(repository).run(prompt)
+    except CopilotError as error:
+        write_report(
+            report_output,
+            {
+                "status": "copilot_error",
+                "finding_count": len(findings),
+                "remediable_finding_count": len(remediable_findings),
+                "manual_secret_count": len(secret_findings),
+                "changed_files": changed_files(repository),
+                "error": str(error),
+            },
+        )
+        print(f"Copilot remediation failed: {error}", file=sys.stderr)
+        return 3
     changes = changed_files(repository)
     protected_changes = [
         path for path in changes if path.startswith(PROTECTED_PREFIXES)

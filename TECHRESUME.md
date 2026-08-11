@@ -140,6 +140,8 @@ Create a fine-grained personal access token from the GitHub account with an acti
 - expiration: short and explicit (30-90 days for a POC);
 - resource owner/repository selection: the minimum GitHub permits for this account-level permission.
 
+The account must also have remaining Copilot request quota (or enabled paid overage). A valid token and an active entitlement do not bypass an exhausted monthly quota.
+
 Store it at **Settings -> Secrets and variables -> Actions -> Secrets**:
 
 | Secret | Required | Purpose |
@@ -302,6 +304,7 @@ If the PR causes other `pull_request` workflows to appear in an approval-require
 
 | Severity | Finding | Resolution |
 |---|---|---|
+| Medium | Run `#4` reached the remediation agent but GitHub Copilot rejected the request because the token owner's monthly quota was exhausted; the exception also prevented the diagnostic report from being created | The external quota still requires account/billing action. The agent now catches `CopilotError`, writes a structured `copilot_error` artifact with the failure and current changes, and exits non-zero so no validation or PR can run |
 | Medium | Run `#3` completed Copilot remediation, install, build, six tests, and both rescans, but a POC-added zero-HIGH gate prevented the requested draft PR even when upstream findings had no fixed version | Aligned policy with the original requirement: build/tests and secret findings remain blocking; residual HIGH/CRITICAL findings are visible in the step summary, artifacts, and draft PR for human review |
 | High | The initial POC commit accidentally tracked three local Python 3.14 `.pyc` files; the GitHub Python 3.12 runner then generated different bytecode under the protected `.github/agent/__pycache__` path | Removed all tracked bytecode, disabled bytecode in both the workflow environment and agent process, and ignored Python cache files; actual Copilot changes in run `#2` were limited to `package.json` and `package-lock.json` |
 | High | The first live GitHub run reached both Trivy jobs, but each action failed because its job-local `reports/trivy` directory did not exist | Added explicit output-directory preparation inside both isolated scan jobs and before remediation rescans; enabled development-dependency scanning for dependency coverage |
@@ -355,15 +358,13 @@ The following checks passed on 2026-08-11:
 | Project tests through the generic runner | Passed: 6 tests, 0 failures |
 | Git whitespace/error check | Passed (`git diff --check`) |
 
-The first live GitHub Actions execution proved trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches, then exposed missing job-local output directories. Run `#2` proved both corrected Trivy jobs and artifacts, installed Copilot CLI, authenticated the remediation agent, and produced dependency remediation changes; it then exposed Python bytecode as a protected-path false positive. Run `#3` proved the bytecode fix, Copilot remediation, dependency installation, build, all six tests, both rescans, artifact publication, and the security-posture calculation. It stopped only at the POC-added zero-HIGH gate because 11 HIGH findings remained, including two `image-size` findings with no published fixed version. The gate is now aligned with the requested behavior; a subsequent run must prove Sonar behavior, cleanup, and draft PR creation.
+The first live GitHub Actions execution proved trigger validation, preparation, Trivy installation, vulnerability-database download, and both parallel scan job launches, then exposed missing job-local output directories. Run `#2` proved both corrected Trivy jobs and artifacts, installed Copilot CLI, authenticated the remediation agent, and produced dependency remediation changes; it then exposed Python bytecode as a protected-path false positive. Run `#3` proved the bytecode fix, Copilot remediation, dependency installation, build, all six tests, both rescans, artifact publication, and the security-posture calculation. It stopped only at the POC-added zero-HIGH gate because 11 HIGH findings remained, including two `image-size` findings with no published fixed version. Run `#4` proved the relaxed gate commit reached `develop`, both Trivy jobs remained healthy, and the agent correctly kept the pipeline from reaching validation after GitHub rejected the Copilot request for exhausted monthly quota. A run with restored Copilot quota must still prove Sonar behavior, cleanup, and draft PR creation.
 
 The successful tests cover polling deduplication, queued SHA supersession, graph refresh scheduling, polyglot Front Door dependency detection, repository language/framework detection, and server rendering.
 
-Not locally executed, because they require GitHub-hosted infrastructure or configured external credentials:
+Not fully proved end to end, because they require GitHub-hosted infrastructure or configured external credentials:
 
-- real GitHub Actions expression/job execution;
-- Trivy database download and real repository scan inside Actions;
-- real Copilot API request and source remediation;
+- the final GitHub Actions path after the remediation gate;
 - real Sonar analysis;
 - branch push and draft PR creation by `GITHUB_TOKEN`.
 
@@ -407,6 +408,7 @@ GitHub may place `pull_request` workflows caused by a `GITHUB_TOKEN`-created PR 
 | Checkout of `develop` fails | Remote `develop` does not exist | Push/create `develop` before running |
 | Copilot reports missing token | `COPILOT_TOKEN` is absent, expired, or unavailable | Recreate a fine-grained token with Copilot Requests permission and update the repository secret |
 | Copilot authentication is rejected | The account has no usable Copilot entitlement/policy | Verify Copilot access and account/org policy |
+| Copilot reports `exceeded your monthly quota` | The account behind `COPILOT_TOKEN` has no remaining request allowance | Enable permitted paid overage/budget, wait for the account's monthly reset, or replace the secret with a token from an authorized account that has available quota; then rerun failed jobs |
 | PR creation is denied | Actions PR setting or token permissions block it | Enable **Allow GitHub Actions to create and approve pull requests** and review org policy |
 | Sonar is recorded as skipped | Required secret/variables are incomplete | Configure the complete Cloud or Server set, not a mixture |
 | SonarQube Cloud fails with duplicate analysis | Automatic Analysis remains enabled | Disable it under Sonar project Analysis Method |
