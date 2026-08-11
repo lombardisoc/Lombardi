@@ -17,8 +17,11 @@ test("server-renders the Gravity software intelligence workspace", async () => {
   const html = await response.text();
   assert.match(html, /<title>Gravity \| Software Intelligence<\/title>/i);
   assert.match(html, /My Work/);
+  assert.match(html, /Graph/);
+  assert.match(html, /Organization/);
+  assert.match(html, /Agents/);
   assert.match(html, /Cross Review Agent/);
-  assert.match(html, /Add payment validation/);
-  assert.match(html, /PaymentCreated contract is incompatible/i);
+  assert.match(html, /Live Azure DevOps state/i);
+  assert.doesNotMatch(html, /Add payment validation|lombardi-platform|PaymentCreated contract is incompatible/i);
   assert.doesNotMatch(html, /codex-preview|react-loading-skeleton|Your site is taking shape/i);
 });

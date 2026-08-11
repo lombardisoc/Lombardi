@@ -1,100 +1,82 @@
-# vinext-starter
+# Gravity Local Cross Review
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+Gravity is a local-first software-intelligence POC for Azure DevOps. The browser is only the control plane. Repository access, exact-SHA checkout, dependency installation, build, tests, static checks, Copilot CLI review, SQLite persistence, and optional Azure DevOps publication all run on the developer's machine.
 
-## Prerequisites
+## Local topology
 
-- Node.js `>=22.13.0`
+```text
+Azure DevOps REST API
+        ^
+        | poll every 3 minutes
+        |
+Local Poller --------------------> SQLite .gravity/gravity.db
+                                      ^              |
+                                      | results      | queue
+                                      |              v
+                                  Local Worker <-----+
+  |-- git clone / fetch / checkout exact SHA
+  |-- install / build / tests / static checks (opt-in)
+  `-- GitHub Copilot CLI read-only review
 
-## Quick Start
+Local Web :3000 ----> same-origin proxy ----> Local API :4040 ----> SQLite
+```
+
+## Requirements
+
+- macOS or Linux
+- Node.js 22.13 or newer (Node 24 recommended)
+- Git
+- GitHub Copilot CLI authenticated with `copilot login`
+
+## Start
 
 ```bash
+cp .env.example .env
 npm install
-npm run dev
-npm run build
+npm run dev:local
 ```
 
-This starter does not use `wrangler.jsonc`.
+Open `http://localhost:3000`. On the first run, the command builds the web when needed and then starts the stable local web server, API, poller, and worker together. Runtime data and checked-out repositories are stored under `.gravity/` and are not committed. Run `npm run build` after changing web source, or use `npm run dev:web` separately when actively editing the UI with hot reload.
 
-## Included Shape
+## Azure DevOps configuration
 
-- edit site code under `app/`
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `db/schema.ts` starts intentionally empty
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
+Set these values in `.env`:
 
-## Workspace Auth Headers
-
-Signed-in visitors receive both `oai-authenticated-user-id` and `oai-authenticated-user-email`. Private Sites require every visitor to sign in; public Sites may also have anonymous visitors, for whom neither header is present.
-
-The user ID is stable for the same user on the same Site and different across Sites. Email and name are intended for display or contact purposes.
-
-SIWC-authenticated workspace sites may also receive
-`oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty
-`name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by
-`oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
-
-Treat the full name as optional and fall back to email when it is absent:
-
-```tsx
-import { headers } from "next/headers";
-
-export default async function Home() {
-  const requestHeaders = await headers();
-  const userId = requestHeaders.get("oai-authenticated-user-id");
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
-
-  const displayName = fullName ?? email;
-  // ...
-}
+```dotenv
+GRAVITY_AZDO_ORG_URL=https://dev.azure.com/YOUR_ORGANIZATION
+GRAVITY_AZDO_PROJECT=YOUR_PROJECT
+GRAVITY_AZDO_PAT=YOUR_PAT
+GRAVITY_AZDO_POLL_MS=180000
 ```
 
-## Optional Dispatch-Owned ChatGPT Sign-In
+The PAT requires code read access for repositories and pull requests. Add code/status and pull-request thread write permissions only when `GRAVITY_PUBLISH_TO_AZURE=true`.
 
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs
-optional or required ChatGPT sign-in:
+No public URL, inbound port, tunnel, or Azure DevOps service-hook configuration is required. The poller runs immediately at startup and then every `GRAVITY_AZDO_POLL_MS` milliseconds. It reads active pull requests and the current `main` commit through the Azure DevOps REST API.
 
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send
-  anonymous visitors through Sign in with ChatGPT.
-- Use `chatGPTSignInPath(returnTo)` and `chatGPTSignOutPath(returnTo)` for
-  browser links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in
-  or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because
-  they depend on per-request identity headers.
+Review jobs are deduplicated by project, repository, pull request, and source SHA. When a newer SHA is detected, an older queued run for the same pull request is superseded. Main-branch graph refreshes are deduplicated by repository and SHA.
 
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the
-OAuth cookies, and identity header injection. Do not implement app routes for
-those reserved paths. Routes that do not import and call the helper remain
-anonymous-compatible.
+## Local command execution
 
-SIWC establishes identity only; it does not prove workspace membership. Use the
-Sites hosting platform's access policy controls for workspace-wide restrictions,
-or enforce explicit server-side membership or allowlist checks.
+Repository cloning, exact SHA verification, diff computation, and Copilot review are part of the default flow. Project-owned install/build/test/lint commands are deliberately gated because PR code can execute arbitrary code with the permissions of the local user.
 
-Use SIWC for account pages, user-specific dashboards, saved records, and write
-actions tied to the current ChatGPT user. Leave public content anonymous.
+After accepting that risk for trusted repositories, enable:
 
-## Useful Commands
+```dotenv
+GRAVITY_EXECUTE_PROJECT_COMMANDS=true
+```
 
-- `npm run dev`: start local development
-- `npm run build`: verify the vinext build output
-- `npm test`: build the starter and verify its rendered loading skeleton
-- `npm run db:generate`: generate Drizzle migrations after schema changes
+The worker supports Node/npm/pnpm/yarn, .NET, Maven, and Python/pytest detection. Steps are fail-soft: a failed build becomes a blocking finding, but diff and Copilot analysis continue.
 
-## Learn More
+Copilot is launched noninteractively with shell, write, URL, temporary-directory, remote-control, custom-instruction, and built-in MCP access disabled. Azure credentials are not passed to the Copilot process.
 
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+## Publication safety
+
+Keep `GRAVITY_PUBLISH_TO_AZURE=false` until local results are correct. When enabled, Gravity creates a PR thread and status using Azure DevOps REST API 7.1. A run is published only if its SHA is still the current SHA for that PR; queued older runs are superseded automatically.
+
+## Verification
+
+```bash
+npm run lint
+npm test
+curl http://127.0.0.1:4040/health
+```

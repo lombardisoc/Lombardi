@@ -1,15 +1,21 @@
 {
-  "name": "site-creator-vinext-starter",
+  "name": "gravity-local-cross-review",
   "version": "0.1.0",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "WRANGLER_LOG_PATH=.wrangler/wrangler.log node ./node_modules/vinext/dist/cli.js dev",
+    "dev": "node scripts/dev-local.mjs",
+    "dev:local": "node scripts/dev-local.mjs",
+    "dev:web": "WRANGLER_LOG_PATH=.wrangler/wrangler.log node ./node_modules/vinext/dist/cli.js dev -p 3000",
+    "dev:api": "node local/api-server.ts",
+    "dev:poller": "node local/poller.ts",
+    "dev:worker": "node local/worker.ts",
     "build": "WRANGLER_LOG_PATH=.wrangler/wrangler.log node ./node_modules/vinext/dist/cli.js build",
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log node ./node_modules/vinext/dist/cli.js start",
-    "test": "npm run build && node --test tests/rendered-html.test.mjs",
+    "start:web": "WRANGLER_LOG_PATH=.wrangler/wrangler.log node ./node_modules/vinext/dist/cli.js start",
+    "test": "npm run build && node --test tests/*.test.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "drizzle-kit generate"
   },
