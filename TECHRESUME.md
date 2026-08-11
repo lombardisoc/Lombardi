@@ -26,7 +26,7 @@ The POC implements a GitHub Actions security-remediation pipeline with these pro
 - reports remaining HIGH/CRITICAL findings and rejects PR publication while any possible secret remains;
 - runs SonarQube Cloud or SonarQube Server when configured;
 - removes temporary scanner/agent files and rejects changes to protected CI control files;
-- creates a **draft** PR to `develop` and never merges it.
+- creates a **draft** remediation PR to `develop` when all mandatory stages pass; when an agent-proposed remediation fails validation, creates a separate **do-not-merge draft** from `feature/{commit-sha}` containing human recommendations; never merges automatically.
 
 The implementation is suitable for a controlled POC. It is not yet evidence of a successful end-to-end integration: that requires one real Claude response, artifacts, a valid build/test/rescan, and a draft PR visible in GitHub. A remediation-agent error is recorded but does not suppress the later validation, rescan, Sonar-status, or cleanup stages; it does prevent PR creation and makes the final job fail.
 

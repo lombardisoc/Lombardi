@@ -491,7 +491,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create remediation pull request
+      - name: Create successful remediation pull request
         if: >-
           always() &&
           steps.agent.outcome == 'success' &&
@@ -530,6 +530,80 @@ jobs:
 
             Review the attached workflow artifacts and the complete diff before merging.
             This pull request is never merged automatically.
+          draft: true
+
+      - name: Write failed-validation recommendations
+        if: >-
+          always() &&
+          steps.agent.outcome == 'success' &&
+          steps.agent_changes.outputs.changed == 'true' &&
+          steps.cleanup.outcome == 'success' &&
+          (steps.install.outcome != 'success' ||
+           steps.build.outcome != 'success' ||
+           steps.test.outcome != 'success' ||
+           steps.security_posture.outcome != 'success')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > SECURITY_REMEDIATION_RECOMMENDATIONS.md <<'EOF'
+          # Security remediation recommendations
+
+          This branch contains an automated security-remediation proposal that did not pass all mandatory validation stages. It is provided for human review only and must not be merged until the failures below are resolved.
+
+          ## Validation outcome
+
+          | Stage | Outcome |
+          |---|---|
+          | Claude remediation | ${{ steps.agent.outcome }} |
+          | Dependency installation | ${{ steps.install.outcome }} |
+          | Build | ${{ steps.build.outcome }} |
+          | Tests | ${{ steps.test.outcome }} |
+          | Trivy rescan posture | ${{ steps.security_posture.outcome }} |
+
+          ## Required human action
+
+          1. Review the remediation diff and the GitHub Actions artifacts for this run.
+          2. Resolve every failed validation before merging any remediation.
+          3. Re-run the security-remediation workflow after applying the corrections.
+
+          Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EOF
+
+      - name: Create failed-validation recommendations pull request
+        if: >-
+          always() &&
+          steps.agent.outcome == 'success' &&
+          steps.agent_changes.outputs.changed == 'true' &&
+          steps.cleanup.outcome == 'success' &&
+          (steps.install.outcome != 'success' ||
+           steps.build.outcome != 'success' ||
+           steps.test.outcome != 'success' ||
+           steps.security_posture.outcome != 'success')
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
+        with:
+          token: ${{ github.token }}
+          base: develop
+          branch: feature/${{ github.sha }}
+          delete-branch: true
+          commit-message: "docs(security): remediation validation recommendations"
+          title: "[DO NOT MERGE] security remediation recommendations"
+          body: |
+            ## Automated remediation requires attention
+
+            Claude proposed remediation changes, but one or more mandatory
+            validation stages failed. This is a **draft, do-not-merge** PR for
+            reviewing the proposed diff and the generated recommendations only.
+
+            Failed stages:
+
+            - Claude remediation: ${{ steps.agent.outcome }}
+            - dependency installation: ${{ steps.install.outcome }}
+            - build: ${{ steps.build.outcome }}
+            - tests: ${{ steps.test.outcome }}
+            - Trivy rescan posture: ${{ steps.security_posture.outcome }}
+
+            The complete evidence is available in workflow run ${{ github.run_id }}
+            artifacts. Resolve the failures and re-run the workflow before any merge.
           draft: true
 
       - name: Enforce complete workflow outcome
