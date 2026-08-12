@@ -255,6 +255,10 @@ jobs:
         with:
           name: security-context
           path: .security-poc/context
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: migration-plan
+          path: .security-poc/migration-plan
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: ${{ needs.prepare.outputs.sdk_version || '22' }}
@@ -271,8 +275,25 @@ jobs:
         shell: bash
         run: |
           if git diff HEAD --quiet; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Materialize migration proposal when code is already current
+        if: steps.prototype.outcome == 'success' && steps.changes.outputs.changed == 'false'
+        shell: bash
+        run: |
+          {
+            echo "# React migration prototype"
+            echo
+            echo "React did not require a safe automatic source change in this run."
+            echo "This proposal branch records the agent's migration analysis for review."
+            echo
+            cat .security-poc/migration-plan/migration-plan.md
+          } > REACT_MIGRATION_PROTOTYPE.md
+      - id: proposal_changes
+        if: always()
+        shell: bash
+        run: |
+          if git diff HEAD --quiet; then echo "changed=false" >> "$GITHUB_OUTPUT"; else echo "changed=true" >> "$GITHUB_OUTPUT"; fi
       - name: Validate React migration prototype
-        if: always() && steps.changes.outputs.changed == 'true'
+        if: always() && steps.proposal_changes.outputs.changed == 'true'
         continue-on-error: true
         run: |
           .github/scripts/run-project-command.sh install
@@ -287,7 +308,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Create React migration pull request
-        if: steps.prototype.outcome == 'success' && steps.changes.outputs.changed == 'true'
+        if: steps.prototype.outcome == 'success' && steps.proposal_changes.outputs.changed == 'true'
         continue-on-error: true
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
         with:
